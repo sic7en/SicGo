@@ -47,6 +47,7 @@ SicGo prepares the image. It requires no model setup or API key and does not sen
 | Copy, or copy and close | Get the result ready to paste |
 | English and Chinese interfaces, remembered tools and colors | Continue with your last choices, with no extra toggle |
 | Reorder the toolbar | Drag icons in Settings; changes apply immediately and persist |
+| Compact view | A draggable floating preview with Done always visible; expand to continue editing |
 
 Type directly on the image and click elsewhere to finish. Drag existing text to move it, or double-click to edit it again. Text uses the system font by default; choose another installed font in Settings.
 
@@ -72,7 +73,7 @@ While running, SicGo temporarily changes the system screenshot destination and d
 
 The current DMG is for **Apple silicon Macs running macOS 14 or later**.
 
-Open `SicGo-1.3.3-AppleSilicon.dmg`, drag **SicGo** into **Applications**, and launch it.
+Open the downloaded DMG, drag **SicGo** into **Applications**, and launch it.
 
 The current app uses an ad hoc code signature and has not been notarized by Apple.
 
@@ -101,6 +102,6 @@ For more shortcuts, settings, temporary file behavior, and performance notes, se
 
 ## Author
 
-**Sic7en**
+**Original author: Sic7en.** Modified versions must retain this credit. Include the license when sharing source code or installers, and credit the original author in the app. Contributors may also credit their own changes. [Full license](LICENSE)
 
 SicGo is an independent utility and is not affiliated with OpenAI or Anthropic.
