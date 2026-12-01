@@ -43,6 +43,8 @@ One request is made only when clicked, without a GitHub login, screenshots, anno
 4. **Copy** copies the current image and keeps the editor open. **Done** copies it and closes the editor.
 5. Paste the result into a chat, document, or another app. Closing the window or clicking the trash button discards the editing session.
 
+The **Compact view** icon on the left of the toolbar turns the editor into a small floating preview. It keeps **Expand editor** and the green **Done** button visible and can be dragged around. Done copies the full-resolution annotated image and closes, rather than copying the thumbnail. Click Expand, double-click the preview, or press Escape to restore the original editor with its annotations, undo history, and selected tool. In-progress text is committed before switching. Compact view adds no screenshot files or background services.
+
 You can also use **Open Image…** to open a local file, or **From Clipboard** to edit an image on the clipboard. Original files you open are never modified or deleted.
 
 Holding Control with a system screenshot shortcut sends the screenshot to the clipboard. In that case, use **From Clipboard** or **Command–N** to open it. SicGo does not automatically monitor the clipboard.
@@ -50,14 +52,14 @@ Holding Control with a system screenshot shortcut sends the screenshot to the cl
 ## Annotation controls
 
 - Copy another image and press Command–V in the editor to add it as a separate image object. Copying an image file in Finder also works. Original files and transparency are preserved. A pasted image is selected and ready to drag; use Select to pick it again later. Corner handles preserve its aspect ratio by default; hold Option to resize freely. Trackpad rotation, duplication, deletion, undo, and redo are supported. Switch to Text, Rectangle, or another drawing tool to annotate over the image.
-- Selected tools use neutral corner brackets without changing their icon colors. Rotating, cropping, or undoing keeps the editor window size and position unchanged; the image is centered and fitted proportionally.
+- Selected tool icons use the system accent color with no frame or background. Annotation colors keep their own setting. Rotating, cropping, or undoing keeps the editor window size and position unchanged; the image is centered and fitted proportionally.
 
 - Select an annotation, press Command–C, then Command–V to paste an editable copy with the same color, size, text, and rotation. The copy is slightly offset and automatically selected, ready to drag. You can also paste it into another open image. Use the toolbar's Copy or Done button to copy the entire image; Command–C also copies the image when no annotation is selected. While typing, the text field handles copy and paste normally.
 - Type text directly on the image. Click outside the text area or move focus elsewhere to finish. Return also finishes editing; Shift–Return inserts a new line, and Escape cancels.
 - Drag completed text directly to move it, or double-click to edit it again. Click other annotations to select them, then drag. With the Select tool, existing annotations can be dragged directly.
 - Drag a corner to resize an annotation. Hold Shift to preserve its proportions. You can add more content inside an outline shape.
 - Drag either endpoint of an arrow to change its direction and length. Hold Shift to snap to 45° increments.
-- With the pointer over a selected object, use a two-finger trackpad rotation gesture to rotate it. Corner handles are for resizing only.
+- Select a mosaic or pen stroke and move the pointer diagonally outward from any corner square. When the pointer becomes a hand, drag to rotate. You can also Option-drag a corner square to rotate. Hold Shift to snap to 15° steps. Drag a square directly to resize. On a trackpad, rotate with two fingers over the selected annotation.
 - Strokes stay thin. Resizing a shape does not change its stroke width.
 - **Command–Z:** Undo. **Command–Shift–Z:** Redo. **Delete:** Remove the selected annotation.
 - **Command–Return:** Copy and close. **Command–W:** Close and discard the editing session.
