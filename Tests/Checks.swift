@@ -64,9 +64,20 @@ struct EditorChecks {
         checks.testTextEditingKeepsNativeClipboard()
         checks.testTextFontPreferencesAndClipboard()
         checks.testImageCopyAndDoneStayUnchanged()
+        checks.testScreenshotCopyAndPasteCompletion()
+        checks.testScreenshotCopyWithSelectedAnnotation()
+        checks.testScreenshotTextCopyKeepsEditing()
+        checks.testScreenshotClipboardOwnership()
+        checks.testScreenshotImageReadCallback()
+        checks.testScreenshotClipboardSurvivesClosing()
+        checks.testScreenshotInternalPasteKeepsEditing()
         checks.testPastedImageEditing()
         checks.testImageLayerClipboardAndFiles()
         checks.testRotationKeepsWindowFrame()
+        checks.testMouseRotationOfMosaicAndPen()
+        checks.testCompactViewRestoresEditing()
+        checks.testCompactDoneCommitsTextAtFullResolution()
+        checks.testCompactViewForNarrowAndWideImages()
         checks.testImageLayerHistoryAndTransparency()
         checks.testRectangleInteriorAllowsAnotherAnnotation()
         checks.testResizingKeepsThinStroke()
@@ -76,7 +87,7 @@ struct EditorChecks {
         checks.testHistorySharesOriginalImage()
         checks.testHistoryBudgetAcrossCropRotateAndRedo()
         checks.testHistoryCountsAnnotationPayload()
-        print("PASS: 44 checks — release versions/responses/network/update UI, image layers/paste/alpha/history, fixed-window rotation, toolbar order/persistence, fonts, annotation clipboard, inline text, mosaic pixels, settings, screenshot reception, geometry, undo, rendering")
+        print("PASS: 55 checks — mouse rotation of mosaic/pen, compact preview/restore/full-resolution Done, release versions/responses/network/update UI, image layers/paste/alpha/history, fixed-window rotation, toolbar order/persistence, fonts, annotation clipboard, inline text, mosaic pixels, settings, screenshot reception, geometry, undo, rendering")
     }
 
     private func image(width: Int = 320, height: Int = 200) -> CGImage {
@@ -92,8 +103,53 @@ struct EditorChecks {
         window.isReleasedWhenClosed = false; window.contentView = canvas; canvas.tool = .text
         return (window, canvas)
     }
-    @MainActor private func mouse(_ type: NSEvent.EventType, _ window: NSWindow, _ point: CGPoint, clicks: Int = 1) -> NSEvent {
-        NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 0)!
+    @MainActor private func mouse(_ type: NSEvent.EventType, _ window: NSWindow, _ point: CGPoint, clicks: Int = 1, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 0)!
+    }
+    @MainActor func testMouseRotationOfMosaicAndPen() {
+        for tool in [DrawingTool.mosaic, .pen] {
+            let board = NSPasteboard.withUniqueName()
+            let (window, canvas) = inputFixture(pasteboard: board)
+            defer { window.contentView = nil; board.releaseGlobally() }
+            canvas.tool = tool
+            let backdrop = Annotation(tool: .ellipse, frame: CGRect(x: 42, y: 45, width: 98, height: 65))
+            canvas.document.change { $0.marks.append(backdrop) }
+            let pixels = canvas.document.state.image, frame = window.frame
+            let a = CGPoint(x: 60, y: 65), b = CGPoint(x: 180, y: 125)
+            canvas.mouseDown(with: mouse(.leftMouseDown, window, a))
+            canvas.mouseDragged(with: mouse(.leftMouseDragged, window, CGPoint(x: 112, y: 113)))
+            canvas.mouseDragged(with: mouse(.leftMouseDragged, window, b))
+            canvas.mouseUp(with: mouse(.leftMouseUp, window, b))
+            let original = canvas.document.state.marks[1]
+            for (i, corner) in original.handles.enumerated() {
+                let start = CGPoint(x: corner.x + (i % 2 == 0 ? -12 : 12), y: corner.y + (i < 2 ? -12 : 12))
+                expectEqual(canvas.annotationCursor(at: start), .openHand)
+            }
+            let grip = CGPoint(x: b.x + 12, y: b.y + 12)
+            func drag(_ from: CGPoint, _ to: CGPoint, down: NSEvent.ModifierFlags = [], during: NSEvent.ModifierFlags = []) {
+                canvas.mouseDown(with: mouse(.leftMouseDown, window, from, flags: down))
+                canvas.mouseDragged(with: mouse(.leftMouseDragged, window, to, flags: during))
+                canvas.mouseUp(with: mouse(.leftMouseUp, window, to))
+            }
+            let angle = CGFloat.pi / 6
+            drag(grip, rotatePoint(grip, around: original.center, by: 0.48), during: .shift)
+            let rotated = canvas.document.state.marks[1]
+            expect(abs(rotated.angle - angle) < 0.0001); expectEqual(rotated.frame, original.frame)
+            expectEqual(rotated.vertices, original.vertices); expectEqual(canvas.document.state.marks[0], backdrop)
+            expect(window.frame == frame && canvas.document.state.image === pixels)
+            canvas.copy(nil)
+            let copied = AnnotationClipboard.read(from: board)!
+            expect(abs(copied.angle - angle) < 0.0001); expectEqual(copied.tool, tool)
+            // Same hit region follows a rotated corner; Option on a square is the edge fallback.
+            let nextGrip = rotatePoint(grip, around: original.center, by: angle)
+            expectEqual(canvas.annotationCursor(at: nextGrip), .openHand)
+            let square = rotated.handles[3]
+            drag(square, rotatePoint(square, around: rotated.center, by: 0.24), down: .option)
+            expect(abs(canvas.document.state.marks[1].angle - angle - 0.24) < 0.0001)
+            canvas.undo(); expectEqual(canvas.document.state.marks[1], rotated)
+            canvas.undo(); expectEqual(canvas.document.state.marks[1], original)
+            canvas.redo(); expectEqual(canvas.document.state.marks[1], rotated)
+        }
     }
     @MainActor func testInlineTextClickAwayAndFirstDrag() {
         let (window, canvas) = inputFixture()
@@ -332,9 +388,110 @@ struct EditorChecks {
         expectEqual(canvas.document.state.marks.count, 1)
         expectEqual(canvas.document.state.marks[0].text, "改好的副本")
     }
+    @MainActor func testScreenshotTextCopyKeepsEditing() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let editor = EditorWindow(image: image(), title: "Screenshot", titleKey: .screenshot, pasteboard: board)
+        let window = editor.window!, canvas = editor.canvas
+        defer { window.contentView = nil }
+        canvas.tool = .text
+        canvas.mouseDown(with: mouse(.leftMouseDown, window, CGPoint(x: 100, y: 100)))
+        let field = canvas.subviews.compactMap { $0 as? NSTextView }.first!
+        field.string = "Ready"; field.setSelectedRange(NSRange(location: 0, length: 5))
+        var closed = false; editor.closed = { closed = true }
+        canvas.copy(nil)
+        expectFalse(closed)
+        expect(canvas.isEditingText)
+        expectEqual(canvas.document.state.marks.count, 0)
+    }
+    @MainActor func testScreenshotClipboardOwnership() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let owner = UUID()
+        board.setString(owner.uuidString, forType: ScreenshotClipboard.ownerType)
+        expectEqual(ScreenshotClipboard.owner(in: board), owner)
+        board.clearContents(); board.setString("Other clipboard content", forType: .string)
+        expect(ScreenshotClipboard.owner(in: board) == nil)
+    }
+    @MainActor func testScreenshotCopyWithSelectedAnnotation() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let editor = EditorWindow(image: image(), title: "Screenshot", titleKey: .screenshot, pasteboard: board)
+        let window = editor.window!, canvas = editor.canvas
+        defer { window.contentView = nil }
+        let mark = Annotation(tool: .rectangle, frame: CGRect(x: 40, y: 40, width: 80, height: 60))
+        canvas.document.change { $0.marks.append(mark) }
+        canvas.tool = .select
+        canvas.mouseDown(with: mouse(.leftMouseDown, window, mark.center))
+        canvas.mouseUp(with: mouse(.leftMouseUp, window, mark.center))
+        expectEqual(canvas.selectedAnnotationID, mark.id)
+        var closed = false; editor.closed = { closed = true }
+        canvas.copy(nil)
+        expectFalse(closed)
+        expect(board.data(forType: .png) == nil)
+        expectNotNil(board.data(forType: AnnotationClipboard.type))
+    }
+    @MainActor func testScreenshotCopyAndPasteCompletion() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let editor = EditorWindow(image: image(), title: "Screenshot", titleKey: .screenshot, pasteboard: board)
+        let window = editor.window!
+        defer { window.contentView = nil }
+        var closed = false; editor.closed = { closed = true }
+        expect(editor.copyImageKeepingOpen())
+        expectFalse(closed)
+        expectNotNil(board.availableType(from: [.png]))
+        editor.canvas.document.change { $0.marks.append(Annotation(tool: .ellipse, frame: CGRect(x: 20, y: 20, width: 80, height: 60))) }
+        expect(NSApp.sendAction(Selector(("copyImage")), to: editor, from: nil))
+        expectFalse(closed)
+        let token = ScreenshotClipboard.owner(in: board)!
+        expectEqual(token, editor.clipboardIdentifier)
+        editor.finishAfterPaste(UUID()); expectFalse(closed)
+        expectNotNil(board.data(forType: .png))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        expect(closed)
+        expectNotNil(board.data(forType: .tiff))
+    }
+    @MainActor func testScreenshotImageReadCallback() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let owner = UUID(), png = Data([1, 2, 3]), tiff = Data([4, 5, 6])
+        var reads = 0
+        expect(ScreenshotClipboard.write(png: png, tiff: tiff, owner: owner, to: board) { reads += 1 })
+        expectEqual(reads, 0)
+        expectEqual(ScreenshotClipboard.owner(in: board), owner)
+        expectEqual(reads, 0)
+        ScreenshotClipboard.materialize(in: board)
+        expectEqual(reads, 1)
+        expectEqual(board.data(forType: .png), png)
+        expectEqual(reads, 1)
+        expectEqual(board.data(forType: .tiff), tiff)
+        expectEqual(reads, 1)
+    }
+    @MainActor func testScreenshotInternalPasteKeepsEditing() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let editor = EditorWindow(image: image(), title: "Screenshot", titleKey: .screenshot, pasteboard: board)
+        defer { editor.window?.contentView = nil }
+        var closed = false; editor.closed = { closed = true }
+        expect(editor.copyImageKeepingOpen())
+        editor.canvas.paste(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        expectFalse(closed)
+        expectEqual(editor.canvas.document.state.marks.last?.tool, .image)
+    }
+    @MainActor func testScreenshotClipboardSurvivesClosing() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        var editor: EditorWindow? = EditorWindow(image: image(), title: "Screenshot", titleKey: .screenshot, pasteboard: board)
+        expect(editor!.copyImageKeepingOpen())
+        editor!.window?.close(); editor!.window?.contentView = nil; editor = nil
+        let bitmap = NSBitmapImageRep(data: board.data(forType: .png)!)!
+        expectEqual(bitmap.pixelsWide, 320); expectEqual(bitmap.pixelsHigh, 200)
+        expectNotNil(board.data(forType: .tiff))
+    }
     @MainActor func testImageCopyAndDoneStayUnchanged() {
         let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
         let editor = EditorWindow(image: image(), title: "Clipboard checks", pasteboard: board)
+        editor.copyImage()
+        expectNotNil(board.data(forType: .png))
+        expectNotNil(board.data(forType: .tiff))
+        let doneButton = editor.window!.toolbar!.items.first { $0.itemIdentifier.rawValue == "done" }!.view as! NSButton
+        expectEqual(doneButton.keyEquivalent, "\r")
+        expect(doneButton.keyEquivalentModifierMask.isEmpty)
         let window = editor.window!, canvas = editor.canvas
         defer { window.contentView = nil }
         let mark = Annotation(tool: .rectangle, frame: CGRect(x: 40, y: 40, width: 80, height: 60))
@@ -413,6 +570,82 @@ struct EditorChecks {
         expect(AnnotationClipboard.readImage(from: board) == nil)
         board.clearContents(); board.setString("ordinary text", forType: .string)
         expectFalse(AnnotationClipboard.canPaste(from: board))
+    }
+    @MainActor func testCompactViewRestoresEditing() {
+        let domain = "local.SicGo.check.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = EditorPreferences(defaults: defaults)
+        let editor = EditorWindow(image: image(width: 900, height: 600), title: "Compact", preferences: preferences)
+        let other = EditorWindow(image: image(width: 800, height: 400), title: "Other editor", preferences: preferences)
+        let otherOrder = other.window!.toolbar!.items.map(\.itemIdentifier)
+        let window = editor.window!, canvas = editor.canvas
+        defer { window.contentView = nil }
+        let mark = Annotation(tool: .rectangle, frame: CGRect(x: 100, y: 100, width: 300, height: 200))
+        canvas.document.change { $0.marks.append(mark) }
+        let frame = window.frame, minimum = window.contentMinSize, pixels = canvas.document.state.image, tool = canvas.tool
+        expect(NSApp.sendAction(NSSelectorFromString("toggleCompact"), to: editor, from: nil))
+        expect(window.contentView !== canvas); expect(canvas.window == nil)
+        expectEqual(window.level, .floating); expectFalse(window.styleMask.contains(.resizable))
+        expectEqual(window.contentView!.bounds.width, 320)
+        expectEqual(window.toolbar!.items.map(\.itemIdentifier.rawValue), ["compact", NSToolbarItem.Identifier.flexibleSpace.rawValue, "done"])
+        expectEqual(other.window!.toolbar!.items.map(\.itemIdentifier), otherOrder)
+        expect(other.window!.contentView === other.canvas)
+        preferences.toolbarOrder = Array(ToolbarItem.allCases.reversed()); editor.applyToolbarOrder()
+        expectEqual(window.toolbar!.items.count, 3)
+        expectEqual(canvas.document.state.marks, [mark]); expect(canvas.document.state.image === pixels)
+        // Double-clicking the preview expands without changing the image or undo history.
+        window.contentView!.mouseDown(with: mouse(.leftMouseDown, window, CGPoint(x: 100, y: 80), clicks: 2))
+        expect(window.contentView === canvas); expectEqual(window.frame, frame); expectEqual(window.contentMinSize, minimum)
+        expectEqual(window.level, .normal); expect(window.styleMask.contains(.resizable))
+        expectEqual(window.toolbar!.items.compactMap { ToolbarItem(rawValue: $0.itemIdentifier.rawValue) }, preferences.toolbarOrder)
+        expectEqual(canvas.tool, tool); expectEqual(canvas.document.state.marks, [mark]); expect(canvas.document.state.image === pixels)
+        canvas.undo(); expect(canvas.document.state.marks.isEmpty)
+        canvas.redo(); expectEqual(canvas.document.state.marks, [mark])
+    }
+    @MainActor func testCompactDoneCommitsTextAtFullResolution() {
+        let board = NSPasteboard.withUniqueName(); defer { board.releaseGlobally() }
+        let editor = EditorWindow(image: image(width: 800, height: 400), title: "Compact copy", pasteboard: board)
+        let window = editor.window!, canvas = editor.canvas
+        defer { window.contentView = nil }
+        canvas.tool = .text
+        canvas.mouseDown(with: mouse(.leftMouseDown, window, CGPoint(x: 100, y: 200)))
+        let field = canvas.subviews.compactMap { $0 as? NSTextView }.first!
+        field.string = "Ready to copy"
+        expect(NSApp.sendAction(NSSelectorFromString("toggleCompact"), to: editor, from: nil))
+        expectEqual(canvas.document.state.marks.count, 1)
+        expectEqual(canvas.document.state.marks[0].text, "Ready to copy")
+        expect(canvas.subviews.compactMap { $0 as? NSTextView }.isEmpty)
+        var closed = false; editor.closed = { closed = true }
+        let done = window.toolbar!.items.first { $0.itemIdentifier.rawValue == "done" }!.view as! NSButton
+        done.performClick(nil)
+        expect(closed)
+        let bitmap = NSBitmapImageRep(data: board.data(forType: .png)!)!
+        expectEqual(bitmap.pixelsWide, 800); expectEqual(bitmap.pixelsHigh, 400)
+        let expected = Drawing.context(width: 800, height: 400)!, actual = Drawing.context(width: 800, height: 400)!
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 400)
+        expected.draw(Drawing.render(canvas.document.state.image, marks: canvas.document.state.marks)!, in: bounds)
+        actual.draw(bitmap.cgImage!, in: bounds)
+        expectEqual(Data(bytes: actual.data!, count: actual.bytesPerRow * actual.height),
+                    Data(bytes: expected.data!, count: expected.bytesPerRow * expected.height))
+    }
+    @MainActor func testCompactViewForNarrowAndWideImages() {
+        for size in [CGSize(width: 20, height: 1200), CGSize(width: 1600, height: 40), CGSize(width: 24, height: 24)] {
+            let editor = EditorWindow(image: image(width: Int(size.width), height: Int(size.height)), title: "Small preview")
+            let window = editor.window!, frame = window.frame
+            expect(window.contentMinSize.width >= 280)
+            expect(NSApp.sendAction(NSSelectorFromString("toggleCompact"), to: editor, from: nil))
+            expectEqual(window.contentView!.bounds.width, 320)
+            expect((80...240).contains(window.contentView!.bounds.height))
+            let done = window.toolbar!.items.first { $0.itemIdentifier.rawValue == "done" }!
+            expectEqual(done.visibilityPriority, .user); expect(done.view!.window === window)
+            let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+            window.contentView!.keyDown(with: escape)
+            expect(window.contentView === editor.canvas); expectEqual(window.frame, frame)
+            expectEqual(editor.canvas.document.size, size)
+            window.contentView = nil
+        }
     }
     @MainActor func testRotationKeepsWindowFrame() {
         let editor = EditorWindow(image: image(width: 800, height: 400), title: "Fixed rotation")
@@ -815,7 +1048,7 @@ struct EditorChecks {
                 let settings = ScreenshotSettings(folder: folder, domain: domain, screenshotSpecific: modern)
                 try settings.begin()
                 expectEqual(value(modern ? "location-screenshot" : "location", domain) as? String, folder.path)
-                expectEqual(value("location-screenrecording", domain) as? String, "/movies")
+                expectEqual(value("location-screenrecording", domain) as? String, modern ? folder.path : "/movies")
                 if modern { expectEqual(value("location", domain) as? String, "/original") }
                 // A new instance recovers an interrupted lease before installing its own.
                 let next = ScreenshotSettings(folder: folder, domain: domain, screenshotSpecific: modern)
