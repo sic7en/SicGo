@@ -65,6 +65,9 @@ enum AnnotationClipboard {
         pasteboard.availableType(from: [type, .fileURL] + imageTypes) != nil
     }
     static func readImage(from pasteboard: NSPasteboard) -> CGImage? {
+        ScreenshotClipboard.withInternalRead { readImageData(from: pasteboard) }
+    }
+    private static func readImageData(from pasteboard: NSPasteboard) -> CGImage? {
         for type in imageTypes {
             if let data = pasteboard.data(forType: type), data.count <= maximumImageBytes,
                let image = decodeImage(CGImageSourceCreateWithData(data as CFData, nil)) { return image }

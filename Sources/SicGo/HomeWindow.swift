@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class HomeWindow: NSWindowController {
     var capture: () -> Void = {}
+    var record: () -> Void = {}
     var openImage: () -> Void = {}
     var pasteImage: () -> Void = {}
     var openSettings: () -> Void = {}
@@ -30,13 +31,14 @@ final class HomeWindow: NSWindowController {
         let capture = button(.systemScreenshot, "viewfinder", #selector(captureAction))
         capture.controlSize = .large; capture.keyEquivalent = "\r"
         capture.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        let open = button(.openImage, "photo", #selector(openAction))
+        let open = button(.openMedia, "photo", #selector(openAction))
         let paste = button(.fromClipboard, "clipboard", #selector(pasteAction))
         for button in [open, paste] { button.controlSize = .large; button.heightAnchor.constraint(equalToConstant: 36).isActive = true }
         let imports = NSStackView(views: [open, paste]); imports.distribution = .fillEqually; imports.spacing = 12
         shortcutLabel.font = .systemFont(ofSize: 12); shortcutLabel.textColor = .secondaryLabelColor
         shortcutLabel.alignment = .center
-        let actions = NSStackView(views: [capture, imports, shortcutLabel]); actions.orientation = .vertical
+        let recording = button(.systemRecording, "record.circle", #selector(recordAction))
+        let actions = NSStackView(views: [capture, recording, imports, shortcutLabel]); actions.orientation = .vertical
         actions.spacing = 12; actions.alignment = .centerX
         for view in actions.arrangedSubviews { view.widthAnchor.constraint(equalTo: actions.widthAnchor).isActive = true }
 
@@ -62,7 +64,7 @@ final class HomeWindow: NSWindowController {
         ])
         for view in [actions, line, footer] { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         updateLocalization(receptionAvailable: true)
-        window.center(); window.setFrameUsingName("SicGo.Home"); window.setContentSize(CGSize(width: 420, height: 300))
+        window.center(); window.setFrameUsingName("SicGo.Home"); window.setContentSize(CGSize(width: 420, height: 340))
         window.setFrameAutosaveName("SicGo.Home")
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -85,6 +87,7 @@ final class HomeWindow: NSWindowController {
             button.toolTip = localized(key); button.setAccessibilityLabel(localized(key))
         }
     }
+    @objc private func recordAction() { record() }
     @objc private func captureAction() { capture() }
     @objc private func openAction() { openImage() }
     @objc private func pasteAction() { pasteImage() }

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 
 enum CaptureImage {
     static func read(_ url: URL) throws -> CGImage {
@@ -26,13 +27,17 @@ final class ScreenshotSettings {
     private let domain: CFString
     private let receipt: URL
     private let locationKey: String
-    private let desired: [String: Any]
+    private var desired: [String: Any]
 
     init(folder: URL, domain: String = "com.apple.screencapture", screenshotSpecific: Bool = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27) {
         self.domain = domain as CFString
         receipt = folder.deletingLastPathComponent().appendingPathComponent("screenshot-settings.plist")
         locationKey = screenshotSpecific ? "location-screenshot" : "location"
         desired = [locationKey: folder.path, screenshotSpecific ? "target-screenshot" : "target": "file", "show-thumbnail": false]
+        if screenshotSpecific {
+            desired["location-screenrecording"] = folder.path
+            desired["target-screenrecording"] = "file"
+        }
     }
     private func value(_ key: String) -> Any? { CFPreferencesCopyAppValue(key as CFString, domain) }
     private func same(_ lhs: Any?, _ rhs: Any?) -> Bool {
@@ -55,15 +60,14 @@ final class ScreenshotSettings {
         let data = try Data(contentsOf: receipt)
         guard let saved = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let original = saved["original"] as? [String: Any], let applied = saved["applied"] as? [String: Any],
-              let location = saved["locationKey"] as? String else { throw CocoaError(.fileReadCorruptFile) }
+              let _ = saved["locationKey"] as? String else { throw CocoaError(.fileReadCorruptFile) }
         CFPreferencesAppSynchronize(domain)
         // Preserve later changes made by the user in Screenshot Options.
-        if same(value(location), applied[location]) {
-            for (key, expected) in applied where same(value(key), expected) {
-                CFPreferencesSetAppValue(key as CFString, original[key] as CFPropertyList?, domain)
-            }
-            guard CFPreferencesAppSynchronize(domain) else { throw CocoaError(.fileWriteUnknown) }
+        // Restore each recording/screenshot preference only while our own value remains.
+        for (key, expected) in applied where same(value(key), expected) {
+            CFPreferencesSetAppValue(key as CFString, original[key] as CFPropertyList?, domain)
         }
+        guard CFPreferencesAppSynchronize(domain) else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.removeItem(at: receipt)
     }
 }
@@ -80,6 +84,8 @@ final class SystemScreenshotInbox {
     private var attempts: [URL: Int] = [:]
     private var stamps: [URL: String] = [:]
     var onImage: ((CGImage, String) -> Void)?
+    var onVideo: ((URL) -> Void)?
+    private var stableVideoScans: [URL: Int] = [:]
     var onError: ((Error) -> Void)?
 
     init(folder: URL = defaultFolder, settings: ScreenshotSettings? = nil) {
@@ -116,12 +122,26 @@ final class SystemScreenshotInbox {
         guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles) else { return }
         var retry = false
         for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) where !ignored.contains(file) {
-            guard ["png", "jpg", "jpeg", "heic", "heif", "tif", "tiff"].contains(file.pathExtension.lowercased()),
+            guard ["png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "mov", "mp4", "m4v"].contains(file.pathExtension.lowercased()),
                   let info = try? file.resourceValues(forKeys: keys), info.isRegularFile == true, info.isSymbolicLink != true else {
                 ignored.insert(file); continue
             }
             let stamp = "\(info.fileSize ?? 0):\(info.contentModificationDate?.timeIntervalSince1970 ?? 0)"
             let stable = stamps[file] == stamp; stamps[file] = stamp
+            let isVideo = ["mov", "mp4", "m4v"].contains(file.pathExtension.lowercased())
+            if isVideo {
+                stableVideoScans[file] = stable ? stableVideoScans[file, default: 0] + 1 : 0
+                if !stable { attempts[file] = 0 }
+                if stableVideoScans[file, default: 0] >= 4 {
+                    let asset = AVURLAsset(url: file)
+                    if asset.isPlayable, asset.duration.seconds.isFinite, asset.duration.seconds > 0 {
+                        ignored.insert(file); onVideo?(file); continue
+                    }
+                }
+                attempts[file, default: 0] += 1
+                if attempts[file, default: 0] < 40 { retry = true } else { ignored.insert(file) }
+                continue
+            }
             attempts[file, default: 0] += 1
             if stable, CaptureImage.isSystemScreenshot(file) {
                 do {
@@ -140,6 +160,7 @@ final class SystemScreenshotInbox {
         ignored.formIntersection(existing)
         attempts = attempts.filter { existing.contains($0.key) && !ignored.contains($0.key) }
         stamps = stamps.filter { existing.contains($0.key) && !ignored.contains($0.key) }
+        stableVideoScans = stableVideoScans.filter { existing.contains($0.key) && !ignored.contains($0.key) }
         if retry { schedule() }
     }
 }

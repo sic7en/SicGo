@@ -32,6 +32,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate
     let updateButton = NSButton()
     let downloadButton = NSButton()
     let updateStatus = NSTextField(wrappingLabelWithString: "")
+    private let version = NSTextField(labelWithString: "")
     private let updateProgress = NSProgressIndicator()
     let languagePicker = NSPopUpButton(frame: .zero, pullsDown: false)
     let fontPicker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -87,7 +88,6 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate
         let introduction = NSStackView(views: [heading, label(.settingsDescription, hint: true)])
         introduction.orientation = .vertical; introduction.alignment = .leading; introduction.spacing = 4
         let header = NSStackView(views: [emblem, introduction]); header.spacing = 16; header.alignment = .centerY
-        let version = NSTextField(labelWithString: "SicGo \(UpdateService.currentVersion) (\(UpdateService.currentBuild)) · Sic7en")
         version.font = .systemFont(ofSize: 12); version.textColor = .secondaryLabelColor
         updateButton.target = self; updateButton.action = #selector(checkForUpdates)
         downloadButton.target = self; downloadButton.action = #selector(openUpdate)
@@ -157,6 +157,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate, NSMenuDelegate
     func updateLocalization() {
         let language = preferences.language
         window?.title = localized(.settings, language: language)
+        version.stringValue = "SicGo \(UpdateService.currentVersion) (\(UpdateService.currentBuild)) · \(localized(.originalAuthor, language: language))"
         for (key, field) in labels { field.stringValue = localized(key, language: language) }
         for (key, button) in buttons { button.title = localized(key, language: language) }
         for (key, control) in switches { control.setAccessibilityLabel(localized(key, language: language)) }

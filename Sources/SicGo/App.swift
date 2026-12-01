@@ -20,6 +20,9 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
     private var home: HomeWindow?
     private var status: NSStatusItem!
     private var editors: [UUID: EditorWindow] = [:]
+    private var videoEditors: [UUID: VideoEditor] = [:]
+    private var openingVideos = Set<URL>()
+    private var recordingTool: Process?
     private var openingFiles: [URL] = []
     private var ready = false
     private var receptionAvailable = true
@@ -27,7 +30,8 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenus()
-        inbox.onImage = { [weak self] image, _ in self?.present(image, title: localized(.screenshot), titleKey: .screenshot) }
+        inbox.onImage = { [weak self] image, _ in self?.present(image, title: localized(.screenshot), titleKey: .screenshot, copyImmediately: true) }
+        inbox.onVideo = { [weak self] url in self?.openVideo(url, captured: true) }
         inbox.onError = { [weak self] error in self?.report(error) }
         do { try inbox.start() }
         catch { receptionAvailable = false; updateHomeLocalization(); report(error) }
@@ -56,7 +60,18 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
     func applicationDidResignActive(_ notification: Notification) { editors.values.forEach { $0.canvas.releaseCursor() } }
     func applicationDidHide(_ notification: Notification) { editors.values.forEach { $0.canvas.releaseCursor() } }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        do { try inbox.stop(); return .terminateNow }
+        if recordingTool?.isRunning == true {
+            let alert = NSAlert(); alert.messageText = "请先结束系统录屏"
+            alert.informativeText = "停止或取消当前录制后，即可退出 SicGo。"
+            alert.addButton(withTitle: localized(.ok)); alert.runModal()
+            return .terminateCancel
+        }
+        if !videoEditors.values.allSatisfy({ $0.editor.shouldClose() }) { return .terminateCancel }
+        do {
+            try inbox.stop()
+            ScreenshotClipboard.materialize(in: .general)
+            return .terminateNow
+        }
         catch { report(error); return .terminateCancel }
     }
     private func command(_ title: String, _ selector: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = [.command], symbol: String? = nil) -> NSMenuItem {
@@ -76,13 +91,17 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
         app.addItem(command(localized(.checkForUpdates), #selector(checkForUpdates)))
         app.addItem(.separator()); app.addItem(command(localized(.quit), #selector(quit), key: "q"))
         file.addItem(command(localized(.systemScreenshot), #selector(openScreenshot)))
-        file.addItem(command(localized(.openImage), #selector(openImage), key: "o"))
+        file.addItem(command(localized(.systemRecording), #selector(openRecording)))
+        file.addItem(command(localized(.openProject), #selector(openProject)))
+        file.addItem(command(localized(.projectsFolder), #selector(showProjects)))
+        file.addItem(command(localized(.openMedia), #selector(openImage), key: "o"))
         file.addItem(command(localized(.newFromClipboard), #selector(pasteImage), key: "n"))
         file.addItem(.separator()); file.addItem(command(localized(.show), #selector(showHome)))
         let close = NSMenuItem(title: localized(.close), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"); file.addItem(close)
         let editCommands: [(UIString, String, String)] = [(.cut, "cut:", "x"), (.copy, "copy:", "c"), (.paste, "paste:", "v"), (.selectAll, "selectAll:", "a")]
         for (name, selector, key) in editCommands {
-            edit.addItem(NSMenuItem(title: localized(name), action: Selector(selector), keyEquivalent: key))
+            let item = NSMenuItem(title: localized(name), action: Selector(selector), keyEquivalent: key)
+            edit.addItem(item)
         }
         for menu in [app, file, edit] { let item = NSMenuItem(); item.submenu = menu; main.addItem(item) }
         NSApp.mainMenu = main
@@ -91,8 +110,11 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
         status.button?.toolTip = "SicGo"
         let quick = NSMenu(); quick.minimumWidth = 220
         quick.addItem(command(localized(.systemScreenshot), #selector(openScreenshot), symbol: "viewfinder"))
+        quick.addItem(command(localized(.systemRecording), #selector(openRecording), symbol: "record.circle"))
+        quick.addItem(command(localized(.openProject), #selector(openProject), symbol: "film"))
+        quick.addItem(command(localized(.projectsFolder), #selector(showProjects), symbol: "folder"))
         quick.addItem(command(localized(.newFromClipboard), #selector(pasteImage), key: "n", symbol: "clipboard"))
-        quick.addItem(command(localized(.openImage), #selector(openImage), key: "o", symbol: "photo"))
+        quick.addItem(command(localized(.openMedia), #selector(openImage), key: "o", symbol: "photo"))
         quick.addItem(.separator())
         quick.addItem(command(localized(.show), #selector(showHome), symbol: "macwindow"))
         quick.addItem(command(localized(.settingsMenu), #selector(showSettings), key: ",", symbol: "gearshape"))
@@ -103,6 +125,7 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
     }
     private func buildHome() {
         let home = HomeWindow(); self.home = home
+        home.record = { [weak self] in self?.openRecording() }
         home.capture = { [weak self] in self?.openScreenshot() }
         home.openImage = { [weak self] in self?.openImage() }
         home.pasteImage = { [weak self] in self?.pasteImage() }
@@ -139,16 +162,26 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func openImage() {
-        let panel = NSOpenPanel(); panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .bmp, .webP]
+        let panel = NSOpenPanel(); panel.allowedContentTypes = [.png, .jpeg, .heic, .tiff, .bmp, .webP, .movie, .mpeg4Movie]
         panel.allowsMultipleSelection = false; panel.prompt = localized(.open)
         if panel.runModal() == .OK, let url = panel.url { open(url) }
     }
     private func open(_ url: URL) {
-        do { present(try CaptureImage.read(url), title: url.lastPathComponent) }
+        let type = UTType(filenameExtension: url.pathExtension)
+        if url.pathExtension.lowercased() == "sicgovideo" || type?.conforms(to: .movie) == true {
+            openVideo(url); return
+        }
+        do {
+            let titleKey: UIString? = CaptureImage.isSystemScreenshot(url) ? .screenshot : nil
+            present(try CaptureImage.read(url), title: url.lastPathComponent, titleKey: titleKey)
+        }
         catch { report(error) }
     }
     @objc private func pasteImage() {
-        guard let image = NSImage(pasteboard: .general)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        let clipboardImage = ScreenshotClipboard.withInternalRead {
+            NSImage(pasteboard: .general)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+        guard let image = clipboardImage else {
             let alert = NSAlert(); alert.messageText = localized(.clipboardEmpty); alert.informativeText = localized(.clipboardHint)
             alert.addButton(withTitle: localized(.ok)); alert.runModal(); return
         }
@@ -163,13 +196,77 @@ final class SicGoApp: NSObject, NSApplicationDelegate {
             if let error { DispatchQueue.main.async { NSApp.unhide(nil); self?.report(error) } }
         }
     }
-    private func present(_ image: CGImage, title: String, titleKey: UIString? = nil) {
+    @objc private func openRecording() {
+        guard recordingTool == nil else { return }
+        let folder = SystemScreenshotInbox.defaultFolder
+        let output = folder.appendingPathComponent("Screen Recording " + UUID().uuidString + ".mov")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        process.arguments = ["-i", "-U", "-v", "-J", "video", output.path]
+        process.terminationHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.recordingTool = nil
+                if FileManager.default.fileExists(atPath: output.path) { self?.openVideo(output, captured: true) }
+            }
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSApp.hide(nil)
+            try process.run(); recordingTool = process
+        } catch { NSApp.unhide(nil); report(error) }
+    }
+    @objc private func openProject() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "sicgovideo") ?? .data]
+        panel.directoryURL = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("SicGo/Projects")
+        if panel.runModal() == .OK, let url = panel.url { openVideo(url) }
+    }
+    @objc private func showProjects() {
+        let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("SicGo/Projects")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(folder)
+        } catch { report(error) }
+    }
+    private func openVideo(_ originalURL: URL, captured: Bool = false) {
+        let url = originalURL.resolvingSymlinksInPath()
+        if let existing = videoEditors.values.first(where: {
+            $0.project.resolvingSymlinksInPath() == url.resolvingSymlinksInPath() ||
+            $0.source.resolvingSymlinksInPath() == url.resolvingSymlinksInPath()
+        }) {
+            existing.editor.window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return
+        }
+        guard openingVideos.insert(url).inserted else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.openingVideos.remove(url) }
+            do {
+                let session = try await VideoEditor.open(url)
+                let id = UUID()
+                session.editor.closed = { [weak self, weak session] in
+                    session?.close()
+                    self?.editors.removeValue(forKey: id)
+                    self?.videoEditors.removeValue(forKey: id)
+                }
+                self.videoEditors[id] = session; self.editors[id] = session.editor
+                if captured {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.writeObjects([session.source as NSURL])
+                    try? FileManager.default.removeItem(at: url)
+                }
+                self.home?.window?.orderOut(nil)
+                session.editor.showWindow(nil); NSApp.activate(ignoringOtherApps: true)
+            } catch { self.report(error) }
+        }
+    }
+    private func present(_ image: CGImage, title: String, titleKey: UIString? = nil, copyImmediately: Bool = false) {
         home?.window?.orderOut(nil)
         let id = UUID(), editor = EditorWindow(image: image, title: title, titleKey: titleKey)
         editor.closed = { [weak self] in
             self?.editors.removeValue(forKey: id)
             if self?.editors.isEmpty == true, self?.settings?.window?.isVisible != true, self?.home?.window?.isVisible != true { NSApp.hide(nil) }
         }
+        if copyImmediately { editor.copyImageKeepingOpen() }
         editors[id] = editor; editor.showWindow(nil); NSApp.activate(ignoringOtherApps: true)
     }
     private func report(_ error: Error) {

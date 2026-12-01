@@ -32,6 +32,9 @@ struct Annotation: Equatable {
     var fontSize: CGFloat = 30
     var fontName: String? = nil
     var image: CGImage? = nil
+    var startTime: Double = 0
+    var endTime: Double = .infinity
+    var keyframes: [PositionKeyframe] = []
     static let lineWidth: CGFloat = 3
 
     var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
@@ -178,3 +181,30 @@ enum Drawing {
         return [.font: textFont(name: fontName, size: size), .foregroundColor: color, .paragraphStyle: paragraph]
     }
 }
+
+struct PositionKeyframe: Codable, Equatable {
+    var time: Double
+    var frame: CGRect
+    var angle: CGFloat
+}
+
+extension Annotation {
+    func visible(at time: Double?) -> Bool {
+        guard let time else { return true }
+        return time >= startTime && time < endTime
+    }
+    func positioned(at time: Double?) -> Annotation {
+        guard let time, !keyframes.isEmpty else { return self }
+        let sorted = keyframes.sorted { $0.time < $1.time }
+        let before = sorted.last { $0.time <= time } ?? sorted[0]
+        let after = sorted.first { $0.time >= time } ?? sorted[sorted.count - 1]
+        let fraction = CGFloat(after.time > before.time ? (time - before.time) / (after.time - before.time) : 0)
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * fraction }
+        var result = self
+        result.frame = CGRect(x: mix(before.frame.minX, after.frame.minX), y: mix(before.frame.minY, after.frame.minY),
+                              width: mix(before.frame.width, after.frame.width), height: mix(before.frame.height, after.frame.height))
+        result.angle = mix(before.angle, after.angle)
+        return result
+    }
+}
+

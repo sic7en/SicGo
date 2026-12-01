@@ -19,12 +19,20 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
     var color: NSColor = .systemRed
     var onChange: () -> Void = {}
     var onCopy: () -> Void = {}
+    var onTogglePlayback: (() -> Void)?
+    var onStepPlayback: ((Double) -> Void)?
     private var selection: UUID?
+    var selectedAnnotationID: UUID? { selection }
+    var isEditingText: Bool { textView != nil }
+    var willInteract: () -> Void = {}
+    func selectAnnotation(_ id: UUID?) { finishText(); selection = id; needsDisplay = true }
+    func prepareForTimeChange() { finishText(); cancelDrag(); selection = nil }
+
     private var pasteChangeCount: Int?
     private var pasteCount = 0
     private var tracking: NSTrackingArea?
     private var ownsCursor = false
-    private enum Drag { case draw, move, handle(Int) }
+    private enum Drag { case draw, move, handle(Int), rotate }
     private var drag: Drag?
     private var initial: EditorDocument.State?
     private var origin = CGPoint.zero
@@ -68,16 +76,26 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
     private func clamp(_ p: CGPoint) -> CGPoint {
         CGPoint(x: min(document.size.width, max(0, p.x)), y: min(document.size.height, max(0, p.y)))
     }
-    private var selectedIndex: Int? { document.state.marks.firstIndex { $0.id == selection } }
+    private var selectedIndex: Int? { document.state.marks.firstIndex { $0.id == selection && $0.visible(at: document.videoTime) } }
     private func handle(at p: CGPoint, on mark: Annotation) -> Int? {
         mark.handles.firstIndex { hypot($0.x - p.x, $0.y - p.y) <= 8 / scale }
     }
+    private func rotationTarget(at p: CGPoint, mark: Annotation) -> Bool {
+        guard mark.tool == .mosaic || mark.tool == .pen else { return false }
+        // Hit-test the nearest outer corner in local coordinates, with a constant screen offset.
+        let local = mark.toLocal(p)
+        let offset = 17 / (sqrt(2.0) * scale)
+        let targets = mark.frame.insetBy(dx: -offset, dy: -offset)
+        let x = local.x < targets.midX ? targets.minX : targets.maxX
+        let y = local.y < targets.midY ? targets.minY : targets.maxY
+        return hypot(local.x - x, local.y - y) <= 8 / scale
+    }
     private func hit(_ p: CGPoint) -> Annotation? {
-        document.state.marks.last { $0.hit(p, tolerance: 5 / scale, includeInterior: tool == .select) }
+        document.visibleMarks.last { $0.hit(p, tolerance: 5 / scale, includeInterior: tool == .select) }
     }
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        let rect = imageRect.intersection(visibleRect)
+        let rect = imageRect.insetBy(dx: -25, dy: -25).intersection(visibleRect)
         if tracking?.rect == rect { return }
         if let tracking { removeTrackingArea(tracking) }
         // cursorUpdate lets AppKit restore the destination view's cursor on exit.
@@ -85,9 +103,12 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
         addTrackingArea(tracking!)
     }
     func annotationCursor(at location: CGPoint) -> NSCursor? {
-        guard imageRect.contains(location), visibleRect.contains(location) else { return nil }
+        guard visibleRect.contains(location) else { return nil }
         if let textView, textView.frame.contains(location) { return .iBeam }
         let p = CGPoint(x: (location.x - imageRect.minX) / scale, y: (location.y - imageRect.minY) / scale)
+        if case .rotate = drag { return .closedHand }
+        if let i = selectedIndex, rotationTarget(at: p, mark: document.state.marks[i]) { return .openHand }
+        guard imageRect.contains(location) else { return nil }
         if let i = selectedIndex, let index = handle(at: p, on: document.state.marks[i]) {
             let mark = document.state.marks[i]
             if mark.tool == .arrow { return .crosshair }
@@ -102,8 +123,8 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
         return tool == .text ? .iBeam : tool == .select ? .arrow : .crosshair
     }
     private func applyCursor(at location: CGPoint) {
-        guard let window, window.isKeyWindow, NSApp.isActive, !isHiddenOrHasHiddenAncestor,
-              let cursor = annotationCursor(at: location) else { return }
+        guard let window, window.isKeyWindow, NSApp.isActive, !isHiddenOrHasHiddenAncestor else { return }
+        guard let cursor = annotationCursor(at: location) else { releaseCursor(); return }
         ownsCursor = true; cursor.set()
     }
     private func updateCursor(with event: NSEvent) {
@@ -116,7 +137,7 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
     private func refreshCursor() {
         guard let window else { return }
         let location = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        if !imageRect.contains(location) { releaseCursor() } else { applyCursor(at: location) }
+        applyCursor(at: location)
     }
     func releaseCursor() {
         guard ownsCursor else { return }
@@ -132,7 +153,7 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
         NSColor.controlBackgroundColor.setFill(); bounds.fill()
         ctx.translateBy(x: imageRect.minX, y: imageRect.minY); ctx.scaleBy(x: scale, y: scale)
         ctx.interpolationQuality = .high
-        var marks = document.state.marks
+        var marks = document.visibleMarks
         if let draft, draft.tool != .crop { marks.append(draft) }
         Drawing.scene(document.state.image, marks: marks, in: ctx)
         if let draft, draft.tool == .crop {
@@ -150,12 +171,25 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
         }
     }
     override func mouseDown(with event: NSEvent) {
+        willInteract()
+        if let time = document.videoTime {
+            var state = document.state
+            state.marks = state.marks.map { $0.positioned(at: time) }
+            document.preview(state)
+        }
         let wasEditingText = textView != nil || textCommitClick === event
         textCommitClick = nil
         finishRotation(cancel: false); finishText()
         window?.makeFirstResponder(self)
         let p = point(event)
         initial = document.state; origin = p; trail = []
+        if let i = selectedIndex {
+            let mark = document.state.marks[i]
+            if rotationTarget(at: p, mark: mark) || ((mark.tool == .pen || mark.tool == .mosaic)
+                && event.modifierFlags.contains(.option) && handle(at: p, on: mark) != nil) {
+                drag = .rotate; refreshCursor(); return
+            }
+        }
         guard imageRect.contains(convert(event.locationInWindow, from: nil)) else { initial = nil; return }
         let target = hit(p)
         if let target, target.tool == .text, event.clickCount >= 2 {
@@ -181,11 +215,19 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
             if tool == .pen { trail.append(clamp(p)) } else { trail = [clamp(origin), clamp(p)] }
             var mark = Annotation(tool: tool, frame: .zero, color: color)
             mark.setVertices(trail); draft = mark; needsDisplay = true
-        case .move, .handle:
+        case .move, .handle, .rotate:
             guard let index = initial.marks.firstIndex(where: { $0.id == selection }) else { return }
             let original = initial.marks[index]
             var mark = original
-            if case .move = drag { mark.frame = original.frame.offsetBy(dx: p.x - origin.x, dy: p.y - origin.y) }
+            if case .rotate = drag {
+                let c = original.center
+                guard hypot(p.x - c.x, p.y - c.y) * scale > 1 else { return }
+                mark.angle += atan2(p.y - c.y, p.x - c.x) - atan2(origin.y - c.y, origin.x - c.x)
+                if event.modifierFlags.contains(.shift) {
+                    let step = CGFloat.pi / 12
+                    mark.angle = (mark.angle / step).rounded() * step
+                }
+            } else if case .move = drag { mark.frame = original.frame.offsetBy(dx: p.x - origin.x, dy: p.y - origin.y) }
             else if case .handle(let h) = drag {
                 if mark.tool == .arrow {
                     var points = original.handles
@@ -209,11 +251,11 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
                     mark.frame = CGRect(x: center.x - w / 2, y: center.y - height / 2, width: w, height: height)
                 }
             }
-            var preview = initial; preview.marks[index] = mark; document.preview(preview)
+            var preview = initial; preview.marks[index] = mark; document.previewAnnotationTransform(preview, from: initial)
         }
     }
     override func mouseUp(with event: NSEvent) {
-        defer { drag = nil; initial = nil; trail = []; draft = nil; needsDisplay = true }
+        defer { drag = nil; initial = nil; trail = []; draft = nil; needsDisplay = true; refreshCursor() }
         guard let drag, let initial else { return }
         if case .draw = drag {
             if let draft, hypot(point(event).x - origin.x, point(event).y - origin.y) > 2 / scale {
@@ -221,7 +263,6 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
                 else { document.change { $0.marks.append(draft) }; selection = draft.id }
             } else { selection = hit(point(event))?.id }
         } else if document.state.marks != initial.marks { document.commit(from: initial) }
-        refreshCursor()
     }
     func changeColor(_ color: NSColor) {
         finishText(); self.color = color
@@ -235,6 +276,10 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
         initial = nil; draft = nil; drag = nil; trail = []; finishRotation(cancel: true)
     }
     override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49, let onTogglePlayback { onTogglePlayback(); return }
+        if [123, 124].contains(event.keyCode), let onStepPlayback {
+            onStepPlayback(event.keyCode == 123 ? -1 : 1); return
+        }
         if event.keyCode == 53 { cancelDrag(); selection = nil; needsDisplay = true; refreshCursor(); return }
         if [51, 117].contains(event.keyCode), let selection {
             document.change { $0.marks.removeAll { $0.id == selection } }; self.selection = nil; refreshCursor(); return
@@ -288,14 +333,14 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
     }
     override func rotate(with event: NSEvent) {
         if event.phase.contains(.cancelled) { finishRotation(cancel: true); return }
-        guard textView == nil, let i = selectedIndex else { return }
+        guard textView == nil, drag == nil, let i = selectedIndex else { return }
         if rotationBefore == nil {
             guard document.state.marks[i].frame.contains(document.state.marks[i].toLocal(point(event))) else { return }
             rotationBefore = document.state; rotation = 0
         }
         guard let before = rotationBefore else { return }
         rotation += CGFloat(event.rotation) * .pi / 180
-        var next = before; next.marks[i].angle += rotation; document.preview(next)
+        var next = before; next.marks[i].angle += rotation; document.previewAnnotationTransform(next, from: before)
         if event.phase.contains(.ended) { finishRotation(cancel: false) }
     }
     override func endGesture(with event: NSEvent) { finishRotation(cancel: event.phase.contains(.cancelled)) }
