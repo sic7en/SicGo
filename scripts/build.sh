@@ -13,7 +13,7 @@ from pathlib import Path
 info = {
     'CFBundleName': 'SicGo', 'CFBundleDisplayName': 'SicGo',
     'CFBundleIdentifier': 'local.makstton.SicGo', 'CFBundleExecutable': 'SicGo',
-    'CFBundleVersion': '18', 'CFBundleShortVersionString': '1.3.3',
+    'CFBundleVersion': '29', 'CFBundleShortVersionString': '1.4.5',
     'NSHumanReadableCopyright': '© 2026 Sic7en',
     'CFBundlePackageType': 'APPL', 'CFBundleDevelopmentRegion': 'en',
     'LSMinimumSystemVersion': '14.0', 'NSHighResolutionCapable': True, 'LSUIElement': True,
@@ -21,11 +21,16 @@ info = {
     'NSDesktopFolderUsageDescription': 'Open an image you choose to annotate.',
     'NSDocumentsFolderUsageDescription': 'Open an image you choose to annotate.',
     'NSDownloadsFolderUsageDescription': 'Open an image you choose to annotate.',
+    'NSMoviesFolderUsageDescription': 'Save screen recordings and editable video projects.',
+    'UTExportedTypeDeclarations': [{'UTTypeIdentifier': 'local.makstton.SicGo.video-project',
+        'UTTypeDescription': 'SicGo Video Project', 'UTTypeConformsTo': ['public.data'],
+        'UTTypeTagSpecification': {'public.filename-extension': ['sicgovideo']}}],
     'CFBundleDocumentTypes': [{'CFBundleTypeName': 'Image', 'CFBundleTypeRole': 'Viewer',
-        'LSHandlerRank': 'Alternate', 'LSItemContentTypes': ['public.image']}]
+        'LSHandlerRank': 'Alternate', 'LSItemContentTypes': ['public.image', 'public.movie', 'local.makstton.SicGo.video-project']}]
 }
 Path('build/SicGo.app/Contents/Info.plist').write_bytes(plistlib.dumps(info))
 PY
 swift scripts/icon.swift "$APP/Contents/Resources/SicGo.icns"
+install -m 644 LICENSE "$APP/Contents/Resources/LICENSE.txt"
 codesign --force --sign - "$APP"
 echo "Built $APP"
