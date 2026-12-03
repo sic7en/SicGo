@@ -1,6 +1,25 @@
 import AppKit
 
 @MainActor
+private final class EditorNativeWindow: NSWindow {
+    var handleStyleEvent: (NSEvent) -> Bool = { _ in false }
+    override func sendEvent(_ event: NSEvent) {
+        if [.rightMouseDown, .rightMouseUp].contains(event.type), handleStyleEvent(event) { return }
+        super.sendEvent(event)
+    }
+}
+
+@MainActor
+private final class StyleSlider: NSSlider {
+    var beginAdjustment: () -> Void = {}
+    var endAdjustment: () -> Void = {}
+    override func mouseDown(with event: NSEvent) {
+        beginAdjustment(); defer { endAdjustment() }
+        super.mouseDown(with: event)
+    }
+}
+
+@MainActor
 final class EditorWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation {
     let canvas: EditorCanvas
     var closed: () -> Void = {}
@@ -10,6 +29,8 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegat
     var videoContent: NSView?
     var onRefresh: () -> Void = {}
 
+    private var stylePopover: NSPopover?
+    var isStylePopoverShown: Bool { stylePopover?.isShown == true }
     private var toolButtons: [DrawingTool: NSButton] = [:]
     private var toolMenuItems: [DrawingTool: NSMenuItem] = [:]
     private var itemViews: [String: NSView] = [:]
@@ -31,7 +52,7 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegat
     init(image: CGImage, title: String, titleKey: UIString? = nil, preferences: EditorPreferences = EditorPreferences(), pasteboard: NSPasteboard = .general) {
         self.preferences = preferences; self.titleKey = titleKey
         canvas = EditorCanvas(document: EditorDocument(image: image), pasteboard: pasteboard, preferences: preferences)
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let window = EditorNativeWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
         canvas.tool = preferences.tool; canvas.color = preferences.color
         window.title = title; window.titlebarAppearsTransparent = true; window.toolbarStyle = .unified
@@ -46,6 +67,21 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegat
             (button.cell as? NSButtonCell)?.highlightsBy = []
             button.setAccessibilityRole(.radioButton)
             toolButtons[tool] = button
+        }
+        // Titlebar toolbar views can intercept right clicks before NSButton receives them.
+        window.handleStyleEvent = { [weak self] event in
+            guard let self else { return false }
+            for tool in [DrawingTool.rectangle, .ellipse, .arrow, .pen, .text] {
+                guard let button = self.toolButtons[tool], button.window === event.window,
+                      !button.isHiddenOrHasHiddenAncestor,
+                      button.bounds.contains(button.convert(event.locationInWindow, from: nil)) else { continue }
+                if event.type == .rightMouseUp {
+                    self.chooseTool(button)
+                    self.showStyle(for: tool, relativeTo: button)
+                }
+                return true
+            }
+            return false
         }
         let well = NSColorWell(); well.colorWellStyle = .minimal; well.color = canvas.color
         well.target = self; well.action = #selector(chooseColor(_:)); well.setAccessibilityLabel(localized(.annotationColor))
@@ -79,6 +115,14 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegat
             window.setFrameTopLeftPoint(EditorPreferences.visibleTopLeft(point, windowSize: window.frame.size, screen: screen.visibleFrame))
         } else { window.center() }
         restoringPosition = false; window.makeFirstResponder(canvas)
+    }
+    override func showWindow(_ sender: Any?) {
+        guard let window else { return }
+        window.collectionBehavior.formUnion([.moveToActiveSpace, .fullScreenAuxiliary])
+        super.showWindow(sender)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(sender)
+        window.orderFrontRegardless()
     }
     required init?(coder: NSCoder) { fatalError() }
     private var rememberedScreen: NSScreen? {
@@ -234,8 +278,55 @@ final class EditorWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegat
     @objc private func chooseTool(_ sender: Any) {
         let value = (sender as? NSButton)?.identifier?.rawValue ?? (sender as? NSMenuItem)?.representedObject as? String
         guard let value, let tool = DrawingTool(rawValue: value) else { return }
-        canvas.tool = tool; preferences.tool = tool; refresh(); window?.makeFirstResponder(canvas)
+        let selected = canvas.styleAnnotation.flatMap { $0.tool == tool ? $0.id : nil }
+        if canvas.tool != tool { canvas.tool = tool; canvas.selectAnnotation(selected) }
+        preferences.tool = tool; refresh(); window?.makeFirstResponder(canvas)
+        stylePopover?.close()
     }
+    private func showStyle(for tool: DrawingTool, relativeTo button: NSButton) {
+        let selected = canvas.styleAnnotation
+        let chinese = preferences.language == .simplifiedChinese
+        let stack = NSStackView(); stack.orientation = .vertical; stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        func row(images: [NSImage], labels: [String], selected: Int, action: Selector) {
+            let control = NSSegmentedControl(images: images, trackingMode: .selectOne, target: self, action: action)
+            control.segmentStyle = .rounded
+            for i in images.indices { control.setWidth(40, forSegment: i); control.setToolTip(labels[i], forSegment: i) }
+            control.selectedSegment = selected
+            control.setAccessibilityLabel(labels.joined(separator: ", "))
+            stack.addArrangedSubview(control)
+        }
+        if [.rectangle, .ellipse].contains(tool) {
+            let symbol = tool == .rectangle ? "rectangle" : "circle"
+            let labels = chinese ? ["空心", "实心"] : ["Outline", "Filled"]
+            row(images: [symbol, symbol + ".fill"].enumerated().map {
+                NSImage(systemSymbolName: $0.element, accessibilityDescription: labels[$0.offset])!
+            }, labels: labels, selected: (selected?.filled ?? preferences.filled) ? 1 : 0, action: #selector(changeFill(_:)))
+        }
+        if [.arrow, .pen, .text].contains(tool) {
+            let text = tool == .text
+            let value = text
+                ? selected.map { $0.fontSize * $0.frame.height / max(1, $0.textLayout.height) } ?? preferences.fontSize
+                : selected?.strokeWidth ?? preferences.strokeWidth
+            let slider = StyleSlider(value: value, minValue: text ? 12 : 1, maxValue: text ? 96 : 12,
+                target: self, action: text ? #selector(changeFontSize(_:)) : #selector(changeStrokeWidth(_:)))
+            slider.isContinuous = true
+            slider.setAccessibilityLabel(chinese ? (text ? "字号" : "粗细") : (text ? "Text size" : "Stroke width"))
+            slider.beginAdjustment = { [weak self] in self?.canvas.beginStyleAdjustment() }
+            slider.endAdjustment = { [weak self] in self?.canvas.endStyleAdjustment() }
+            slider.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            stack.addArrangedSubview(slider)
+        }
+        let controller = NSViewController(); controller.view = stack
+        stack.setFrameSize(stack.fittingSize)
+        let popover = NSPopover(); popover.behavior = .transient; popover.contentViewController = controller
+        popover.contentSize = stack.fittingSize
+        stylePopover = popover
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: button.isFlipped ? .maxY : .minY)
+    }
+    @objc private func changeFill(_ sender: NSSegmentedControl) { canvas.changeStyle(filled: sender.selectedSegment == 1) }
+    @objc private func changeStrokeWidth(_ sender: NSSlider) { canvas.changeStyle(width: sender.doubleValue) }
+    @objc private func changeFontSize(_ sender: NSSlider) { canvas.changeStyle(fontSize: sender.doubleValue) }
     @objc private func showColor() { (itemViews["color"] as? NSColorWell)?.activate(true) }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(undo) { return canvas.document.canUndo }

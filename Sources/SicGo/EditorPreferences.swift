@@ -30,6 +30,19 @@ struct EditorPreferences {
         }
     }
 
+    var strokeWidth: CGFloat {
+        get { let value = defaults.double(forKey: "editor.strokeWidth"); return value.isFinite && (1...12).contains(value) ? value : 3 }
+        nonmutating set { if newValue.isFinite && (1...12).contains(newValue) { defaults.set(Double(newValue), forKey: "editor.strokeWidth") } }
+    }
+    var fontSize: CGFloat {
+        get { let value = defaults.double(forKey: "editor.fontSize"); return value.isFinite && (12...96).contains(value) ? value : 30 }
+        nonmutating set { if newValue.isFinite && (12...96).contains(newValue) { defaults.set(Double(newValue), forKey: "editor.fontSize") } }
+    }
+    var filled: Bool {
+        get { defaults.bool(forKey: "editor.filled") }
+        nonmutating set { defaults.set(newValue, forKey: "editor.filled") }
+    }
+
     var tool: DrawingTool {
         get {
             let tool = defaults.string(forKey: "editor.tool").flatMap(DrawingTool.init(rawValue:)) ?? .arrow

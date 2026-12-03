@@ -35,6 +35,8 @@ struct Annotation: Equatable {
     var startTime: Double = 0
     var endTime: Double = .infinity
     var keyframes: [PositionKeyframe] = []
+    var strokeWidth: CGFloat = 3
+    var filled = false
     static let lineWidth: CGFloat = 3
 
     var center: CGPoint { CGPoint(x: frame.midX, y: frame.midY) }
@@ -57,19 +59,22 @@ struct Annotation: Equatable {
     }
     func hit(_ point: CGPoint, tolerance: CGFloat, includeInterior: Bool) -> Bool {
         let p = toLocal(point)
-        if includeInterior || tool == .text || tool == .mosaic || tool == .image {
+        if includeInterior || (filled && tool == .rectangle) || tool == .text || tool == .mosaic || tool == .image {
             return frame.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
         }
         switch tool {
         case .rectangle:
+            let tolerance = tolerance + strokeWidth / 2
             return frame.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
                 && !frame.insetBy(dx: tolerance, dy: tolerance).contains(p)
         case .ellipse:
             let rx = max(1, frame.width / 2), ry = max(1, frame.height / 2)
-            return abs(hypot((p.x - frame.midX) / rx, (p.y - frame.midY) / ry) - 1) <= tolerance / min(rx, ry)
+            let radius = hypot((p.x - frame.midX) / rx, (p.y - frame.midY) / ry)
+            let margin = (tolerance + strokeWidth / 2) / min(rx, ry)
+            return filled ? radius <= 1 + margin : abs(radius - 1) <= margin
         case .arrow, .pen:
             let points = resolvedVertices
-            return zip(points, points.dropFirst()).contains { distance(p, to: $0, end: $1) <= tolerance + Self.lineWidth / 2 }
+            return zip(points, points.dropFirst()).contains { distance(p, to: $0, end: $1) <= tolerance + strokeWidth / 2 }
         default: return false
         }
     }
@@ -135,24 +140,27 @@ enum Drawing {
     }
     static func vector(_ mark: Annotation, in ctx: CGContext) {
         ctx.setStrokeColor(mark.color.cgColor); ctx.setFillColor(mark.color.cgColor)
-        ctx.setLineWidth(Annotation.lineWidth); ctx.setLineCap(.round); ctx.setLineJoin(.round)
+        ctx.setLineWidth(mark.strokeWidth); ctx.setLineCap(.round); ctx.setLineJoin(.round)
         let points = mark.resolvedVertices
         switch mark.tool {
         case .image:
             if let image = mark.image { ctx.interpolationQuality = .high; ctx.draw(image, in: mark.frame) }
-        case .rectangle: ctx.stroke(mark.frame)
-        case .ellipse: ctx.strokeEllipse(in: mark.frame)
+        case .rectangle: if mark.filled { ctx.fill(mark.frame) } else { ctx.stroke(mark.frame) }
+        case .ellipse: if mark.filled { ctx.fillEllipse(in: mark.frame) } else { ctx.strokeEllipse(in: mark.frame) }
         case .arrow:
             guard let a = points.first, let b = points.last else { return }
             let length = hypot(b.x - a.x, b.y - a.y)
             guard length > 1 else { return }
             let heading = atan2(b.y - a.y, b.x - a.x)
-            let head = min(13, length * 0.4), half = head * 0.42
+            let head = min(max(10, mark.strokeWidth * 4), length * 0.4), half = head * 0.32
             let neck = CGPoint(x: b.x - cos(heading) * head, y: b.y - sin(heading) * head)
-            ctx.move(to: a); ctx.addLine(to: neck); ctx.strokePath()
-            ctx.move(to: b)
+            let shaft = min(mark.strokeWidth / 2, half * 0.7)
+            ctx.move(to: a)
+            ctx.addLine(to: CGPoint(x: neck.x - sin(heading) * shaft, y: neck.y + cos(heading) * shaft))
             ctx.addLine(to: CGPoint(x: neck.x - sin(heading) * half, y: neck.y + cos(heading) * half))
+            ctx.addLine(to: b)
             ctx.addLine(to: CGPoint(x: neck.x + sin(heading) * half, y: neck.y - cos(heading) * half))
+            ctx.addLine(to: CGPoint(x: neck.x + sin(heading) * shaft, y: neck.y - cos(heading) * shaft))
             ctx.closePath(); ctx.fillPath()
         case .pen:
             guard let first = points.first else { return }

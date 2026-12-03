@@ -19,6 +19,8 @@ enum AnnotationClipboard {
         let fontSize: CGFloat
         let fontName: String?
         let imagePNG: Data?
+        var strokeWidth: CGFloat?
+        var filled: Bool?
     }
 
     static func write(_ mark: Annotation, to pasteboard: NSPasteboard) -> Bool {
@@ -27,7 +29,7 @@ enum AnnotationClipboard {
         guard mark.tool != .image || png != nil else { return false }
         let payload = Payload(version: mark.tool == .image ? 2 : 1, tool: mark.tool.rawValue, frame: mark.frame, angle: mark.angle,
                               rgba: [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent],
-                              vertices: mark.vertices, text: mark.text, textLayout: mark.textLayout, fontSize: mark.fontSize, fontName: mark.fontName, imagePNG: png)
+                              vertices: mark.vertices, text: mark.text, textLayout: mark.textLayout, fontSize: mark.fontSize, fontName: mark.fontName, imagePNG: png, strokeWidth: mark.strokeWidth, filled: mark.filled)
         let encoder = PropertyListEncoder(); encoder.outputFormat = .binary
         guard let data = try? encoder.encode(payload), data.count <= (mark.tool == .image ? maximumImageBytes : maximumBytes) else { return false }
         let item = NSPasteboardItem(); item.setData(data, forType: type)
@@ -43,6 +45,7 @@ enum AnnotationClipboard {
               let tool = DrawingTool(rawValue: payload.tool), tool != .select, tool != .crop,
               (payload.version == 1 && tool != .image && data.count <= maximumBytes) || (payload.version == 2 && tool == .image),
               payload.rgba.count == 4, payload.rgba.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
+              (payload.strokeWidth ?? 3).isFinite, (1...12).contains(payload.strokeWidth ?? 3),
               payload.angle.isFinite, payload.fontSize.isFinite, payload.fontSize > 0,
               payload.frame.width > 0, payload.frame.height > 0,
               payload.textLayout.width >= 0, payload.textLayout.height >= 0,
@@ -58,7 +61,7 @@ enum AnnotationClipboard {
         // Each paste is a new editable object; do not serialize or reuse its identity.
         return Annotation(tool: tool, frame: payload.frame, angle: payload.angle,
                           color: NSColor(srgbRed: payload.rgba[0], green: payload.rgba[1], blue: payload.rgba[2], alpha: payload.rgba[3]),
-                          vertices: payload.vertices, text: payload.text, textLayout: payload.textLayout, fontSize: payload.fontSize, fontName: payload.fontName, image: image)
+                          vertices: payload.vertices, text: payload.text, textLayout: payload.textLayout, fontSize: payload.fontSize, fontName: payload.fontName, image: image, strokeWidth: payload.strokeWidth ?? 3, filled: payload.filled ?? false)
     }
 
     static func canPaste(from pasteboard: NSPasteboard) -> Bool {

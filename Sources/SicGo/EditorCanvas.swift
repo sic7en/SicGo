@@ -214,6 +214,7 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
         case .draw:
             if tool == .pen { trail.append(clamp(p)) } else { trail = [clamp(origin), clamp(p)] }
             var mark = Annotation(tool: tool, frame: .zero, color: color)
+            mark.strokeWidth = preferences.strokeWidth; mark.filled = preferences.filled
             mark.setVertices(trail); draft = mark; needsDisplay = true
         case .move, .handle, .rotate:
             guard let index = initial.marks.firstIndex(where: { $0.id == selection }) else { return }
@@ -263,6 +264,44 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
                 else { document.change { $0.marks.append(draft) }; selection = draft.id }
             } else { selection = hit(point(event))?.id }
         } else if document.state.marks != initial.marks { document.commit(from: initial) }
+    }
+    private var styleBefore: EditorDocument.State?
+    func beginStyleAdjustment() { finishText(); styleBefore = document.state }
+    func endStyleAdjustment() {
+        guard let before = styleBefore else { return }
+        styleBefore = nil
+        if before.marks != document.state.marks { document.commit(from: before) }
+    }
+    var styleAnnotation: Annotation? {
+        guard let i = selectedIndex else { return nil }
+        return document.state.marks[i]
+    }
+    func changeStyle(width: CGFloat? = nil, filled: Bool? = nil, fontSize: CGFloat? = nil) {
+        guard width == nil || (width!.isFinite && (1...12).contains(width!)),
+              fontSize == nil || (fontSize!.isFinite && (12...96).contains(fontSize!)) else { return }
+        finishText()
+        if let width, width.isFinite, (1...12).contains(width) { preferences.strokeWidth = width }
+        if let filled { preferences.filled = filled }
+        if let fontSize, fontSize.isFinite, (12...96).contains(fontSize) { preferences.fontSize = fontSize }
+        guard let i = selectedIndex else { return }
+        let tool = document.state.marks[i].tool
+        let edit: (inout EditorDocument.State) -> Void = { [self] state in
+            if width != nil, [.rectangle, .ellipse, .arrow, .pen].contains(tool) { state.marks[i].strokeWidth = preferences.strokeWidth }
+            if filled != nil, [.rectangle, .ellipse].contains(tool) { state.marks[i].filled = preferences.filled }
+            if fontSize != nil, tool == .text {
+                let old = state.marks[i]
+                let ratio = preferences.fontSize / max(1, old.fontSize)
+                let frameRatio = ratio * max(1, old.textLayout.height) / max(1, old.frame.height)
+                state.marks[i].fontSize = preferences.fontSize
+                state.marks[i].textLayout = CGSize(width: old.textLayout.width * ratio, height: old.textLayout.height * ratio)
+                state.marks[i].frame = CGRect(x: old.frame.minX, y: old.frame.maxY - old.frame.height * frameRatio,
+                    width: old.frame.width * frameRatio, height: old.frame.height * frameRatio)
+            }
+        }
+        if let before = styleBefore {
+            var state = document.state; edit(&state)
+            document.previewAnnotationTransform(state, from: before)
+        } else { document.change(edit) }
     }
     func changeColor(_ color: NSColor) {
         finishText(); self.color = color
@@ -373,7 +412,7 @@ final class EditorCanvas: NSView, NSTextViewDelegate, NSUserInterfaceValidations
     override func layout() { super.layout(); layoutText() }
     func textDidChange(_ notification: Notification) { layoutText() }
     private var editingFontSize: CGFloat {
-        guard let mark = textMark else { return 30 }
+        guard let mark = textMark else { return preferences.fontSize }
         return mark.fontSize * mark.frame.height / max(1, mark.textLayout.height)
     }
     private func layoutText() {

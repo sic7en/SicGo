@@ -43,6 +43,8 @@ enum VideoProject {
         var fontSize: CGFloat
         var fontName: String?
         var png: Data?
+        var strokeWidth: CGFloat?
+        var filled: Bool?
         var start: Double
         var end: Double
         var keyframes: [PositionKeyframe]
@@ -52,13 +54,14 @@ enum VideoProject {
             id = value.id; tool = value.tool.rawValue; frame = value.frame; angle = value.angle
             rgba = [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
             vertices = value.vertices; text = value.text; layout = value.textLayout
-            fontSize = value.fontSize; fontName = value.fontName
+            fontSize = value.fontSize; fontName = value.fontName; strokeWidth = value.strokeWidth; filled = value.filled
             png = value.image.flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
             start = value.startTime; end = min(value.endTime, duration); keyframes = value.keyframes
         }
         func annotation(duration: Double) throws -> Annotation {
             guard let tool = DrawingTool(rawValue: tool), tool != .crop, tool != .select,
                   rgba.count == 4, rgba.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
+                  (strokeWidth ?? 3).isFinite, (1...12).contains(strokeWidth ?? 3),
                   start.isFinite, end.isFinite, start >= 0, end > start, end <= duration + 0.01,
                   [frame.minX, frame.minY, frame.width, frame.height, angle, fontSize, layout.width, layout.height].allSatisfy({ $0.isFinite }),
                   frame.width > 0, frame.height > 0, fontSize > 0,
@@ -71,7 +74,7 @@ enum VideoProject {
             return Annotation(id: id, tool: tool, frame: frame, angle: angle,
                 color: NSColor(srgbRed: rgba[0], green: rgba[1], blue: rgba[2], alpha: rgba[3]),
                 vertices: vertices, text: text, textLayout: layout, fontSize: fontSize, fontName: fontName, image: image,
-                startTime: start, endTime: end, keyframes: keyframes)
+                startTime: start, endTime: end, keyframes: keyframes, strokeWidth: strokeWidth ?? 3, filled: filled ?? false)
         }
     }
     private struct Manifest: Codable {
