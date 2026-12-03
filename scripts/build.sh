@@ -13,7 +13,7 @@ from pathlib import Path
 info = {
     'CFBundleName': 'SicGo', 'CFBundleDisplayName': 'SicGo',
     'CFBundleIdentifier': 'local.makstton.SicGo', 'CFBundleExecutable': 'SicGo',
-    'CFBundleVersion': '29', 'CFBundleShortVersionString': '1.4.5',
+    'CFBundleVersion': '34', 'CFBundleShortVersionString': '1.4.9',
     'NSHumanReadableCopyright': '© 2026 Sic7en',
     'CFBundlePackageType': 'APPL', 'CFBundleDevelopmentRegion': 'en',
     'LSMinimumSystemVersion': '14.0', 'NSHighResolutionCapable': True, 'LSUIElement': True,
