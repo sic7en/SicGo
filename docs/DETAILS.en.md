@@ -134,3 +134,7 @@ Increase the version and build in `scripts/build.sh`, then run `bash scripts/che
 | `Drawing.swift` | Annotation geometry, hit testing, and rendering at the image's original resolution |
 
 This is an independently written project with no third-party packages, screenshot history database, or direct screen capture code. macOS manages the global screenshot shortcuts.
+
+### Annotation styles
+
+Left-click selects a tool. Right-click a shape tool for outline/fill, or an arrow, pen, or text tool for a continuous width/size slider. Arrows taper from a fine tail to a solid head. Select an existing mark and right-click its tool to restyle it; one slider drag is one undo step. Preferences, annotation copies, and video projects retain the styles. Older projects default to outlines and 3 px strokes.
