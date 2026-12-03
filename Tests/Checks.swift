@@ -32,6 +32,8 @@ struct EditorChecks {
             return
         }
         let checks = EditorChecks()
+        checks.testToolbarRightClick()
+        checks.testAnnotationStyles()
         checks.testReleaseVersions()
         try checks.testReleaseResponses()
         checks.testUpdateStateAndSettings()
@@ -87,7 +89,77 @@ struct EditorChecks {
         checks.testHistorySharesOriginalImage()
         checks.testHistoryBudgetAcrossCropRotateAndRedo()
         checks.testHistoryCountsAnnotationPayload()
-        print("PASS: 55 checks — mouse rotation of mosaic/pen, compact preview/restore/full-resolution Done, release versions/responses/network/update UI, image layers/paste/alpha/history, fixed-window rotation, toolbar order/persistence, fonts, annotation clipboard, inline text, mosaic pixels, settings, screenshot reception, geometry, undo, rendering")
+        print("PASS: 57 checks — mouse rotation of mosaic/pen, compact preview/restore/full-resolution Done, release versions/responses/network/update UI, image layers/paste/alpha/history, fixed-window rotation, toolbar order/persistence, fonts, annotation clipboard, inline text, mosaic pixels, settings, screenshot reception, geometry, undo, rendering")
+    }
+
+    @MainActor func testToolbarRightClick() {
+        _ = NSApplication.shared
+        let editor = EditorWindow(image: image(width: 1000, height: 400), title: "Right click check")
+        let window = editor.window!
+        editor.showWindow(nil); window.contentView?.superview?.layoutSubtreeIfNeeded()
+        defer { window.close() }
+        let button = window.toolbar!.items.first { $0.itemIdentifier.rawValue == "rectangle" }!.view!
+        let rect = button.convert(button.bounds, to: nil)
+        let point = CGPoint(x: rect.midX, y: rect.midY)
+        for type in [NSEvent.EventType.rightMouseDown, .rightMouseUp] {
+            window.sendEvent(mouse(type, window, point))
+        }
+        expect(editor.isStylePopoverShown)
+        expect(window.isVisible)
+        expect(window.collectionBehavior.contains(.moveToActiveSpace))
+        expect(window.collectionBehavior.contains(.fullScreenAuxiliary))
+    }
+
+    @MainActor func testAnnotationStyles() {
+        let suite = "SicGoStyles-\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        let preferences = EditorPreferences(defaults: defaults)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        expectEqual(preferences.strokeWidth, 3); expectEqual(preferences.fontSize, 30); expectFalse(preferences.filled)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let document = EditorDocument(image: image())
+        let canvas = EditorCanvas(document: document, pasteboard: board, preferences: preferences)
+        let shape = Annotation(tool: .rectangle, frame: CGRect(x: 60, y: 60, width: 80, height: 80))
+        document.change { $0.marks.append(shape) }; canvas.selectAnnotation(shape.id)
+        canvas.changeStyle(width: 10, filled: true)
+        let styled = document.state.marks[0]
+        expect(styled.filled); expectEqual(styled.strokeWidth, 10)
+        expect(styled.hit(styled.center, tolerance: 1, includeInterior: false))
+        let bitmap = NSBitmapImageRep(cgImage: Drawing.render(image(), marks: [styled])!)
+        let center = bitmap.colorAt(x: 100, y: 100)!.usingColorSpace(.sRGB)!
+        expect(center.redComponent > center.greenComponent + 0.2)
+        expect(AnnotationClipboard.write(styled, to: board))
+        let pasted = AnnotationClipboard.read(from: board)!
+        expectEqual(pasted.strokeWidth, 10); expect(pasted.filled)
+        // Previously saved payloads have neither style field.
+        var payload = try! PropertyListSerialization.propertyList(from: board.data(forType: AnnotationClipboard.type)!, format: nil) as! [String: Any]
+        payload.removeValue(forKey: "strokeWidth"); payload.removeValue(forKey: "filled")
+        board.setData(try! PropertyListSerialization.data(fromPropertyList: payload, format: .binary, options: 0), forType: AnnotationClipboard.type)
+        expectEqual(AnnotationClipboard.read(from: board)!.strokeWidth, 3)
+        expectFalse(AnnotationClipboard.read(from: board)!.filled)
+        document.undo(); expectEqual(document.state.marks[0], shape)
+        let text = Annotation(tool: .text, frame: CGRect(x: 20, y: 30, width: 60, height: 40), text: "Size", textLayout: CGSize(width: 60, height: 40))
+        document.change { $0.marks.append(text) }; canvas.selectAnnotation(text.id)
+        canvas.changeStyle(fontSize: 48)
+        expectEqual(document.state.marks[1].fontSize, 48)
+        expectEqual(document.state.marks[1].frame.maxY, text.frame.maxY)
+        expectEqual(document.state.marks[1].frame.width, 96)
+        expectEqual(preferences.fontSize, 48); expectEqual(preferences.strokeWidth, 10); expect(preferences.filled)
+        let beforeSlide = document.state.marks[1]
+        canvas.beginStyleAdjustment()
+        canvas.changeStyle(fontSize: 39.25); canvas.changeStyle(fontSize: 57.5)
+        canvas.endStyleAdjustment()
+        expectEqual(document.state.marks[1].fontSize, 57.5)
+        document.undo(); expectEqual(document.state.marks[1], beforeSlide)
+        document.redo(); expectEqual(document.state.marks[1].fontSize, 57.5)
+        var arrow = Annotation(tool: .arrow, frame: .zero, color: .red, strokeWidth: 10)
+        arrow.setVertices([CGPoint(x: 40, y: 100), CGPoint(x: 240, y: 100)])
+        let arrowBitmap = NSBitmapImageRep(cgImage: Drawing.render(image(), marks: [arrow])!)
+        expect(arrowBitmap.colorAt(x: 70, y: 97)!.greenComponent > 0.8)
+        expect(arrowBitmap.colorAt(x: 195, y: 97)!.greenComponent < 0.2)
+        preferences.strokeWidth = .nan; preferences.fontSize = -5
+        expectEqual(preferences.strokeWidth, 10); expectEqual(preferences.fontSize, 57.5)
     }
 
     private func image(width: Int = 320, height: Int = 200) -> CGImage {

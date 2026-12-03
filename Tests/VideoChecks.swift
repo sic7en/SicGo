@@ -31,6 +31,7 @@ struct VideoChecks {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        document.change { $0.marks[0].strokeWidth = 6; $0.marks[0].filled = true }
         let project = folder.appendingPathComponent("project.sicgovideo")
         try VideoProject.save(document: document, sourceName: "source.mov", playhead: 6, to: project)
         let restored = EditorDocument(image: image)
@@ -39,6 +40,7 @@ struct VideoChecks {
         precondition(restored.state.marks[0].id == document.state.marks[0].id)
         precondition(restored.state.imageEdits == document.state.imageEdits)
         precondition(restored.state.marks[0].startTime == 3)
+        precondition(restored.state.marks[0].strokeWidth == 6 && restored.state.marks[0].filled)
         restored.change { $0.trimStart = 2; $0.trimEnd = 8; $0.muted = true }
         restored.undo()
         precondition(!restored.state.muted)
